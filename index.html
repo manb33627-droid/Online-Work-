@@ -114,12 +114,10 @@
     </div>
 </div>
 
-<!-- Firebase SDKs -->
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
     import { getFirestore, collection, addDoc, doc, updateDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
-    // የተቀናጀው የ Firebase መረጃ
     const firebaseConfig = {
         apiKey: "AIzaSyCVBFGVjPjOHvOEkUikgowxbdilbQcr920",
         authDomain: "blackman-53fdc.firebaseapp.com",
@@ -129,7 +127,6 @@
         appId: "1:390721969613:web:d820c198403476860b3884"
     };
 
-    // Initialize Firebase
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
 
@@ -139,9 +136,15 @@
     const trackingBadge = document.getElementById('trackingBadge');
     let watchId = null;
 
+    function requestCurrentPosition(options) {
+        return new Promise((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, options);
+        });
+    }
+
     registerForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        
+
         const fullName = document.getElementById('fullName').value.trim();
         const email = document.getElementById('email').value.trim();
 
@@ -152,30 +155,67 @@
         }
 
         submitBtn.disabled = true;
-        statusMessage.textContent = "በመመዝገብ ላይ... እባክዎ የሎኬሽን ፈቃድ (Allow) ይስጡ።";
+        trackingBadge.style.display = "none";
+        statusMessage.textContent = "የሎኬሽን ፈቃድ በመጠየቅ ላይ... 'Allow' የሚለውን ይንኩ።";
         statusMessage.style.color = "#58a6ff";
 
         try {
-            // መጀመሪያ ተጠቃሚውን ዳታቤዝ ውስጥ መመዝገብ
+            // መጀመሪያ የሎኬሽን ፈቃድና የመጀመሪያውን ሎኬሽን ማግኘት
+            let position;
+            try {
+                position = await requestCurrentPosition({
+                    enableHighAccuracy: true,
+                    timeout: 15000,
+                    maximumAge: 0
+                });
+            } catch (firstErr) {
+                // High accuracy ጊዜ ከወሰደ በመደበኛ accuracy እንደገና መሞከር
+                if (firstErr.code === firstErr.TIMEOUT) {
+                    position = await requestCurrentPosition({
+                        enableHighAccuracy: false,
+                        timeout: 15000,
+                        maximumAge: 30000
+                    });
+                } else {
+                    throw firstErr;
+                }
+            }
+
+            const firstLat = position.coords.latitude;
+            const firstLng = position.coords.longitude;
+            const firstAccuracy = position.coords.accuracy;
+
+            statusMessage.textContent = "መረጃውን ወደ ዳታቤዝ በመላክ ላይ...";
+
+            // ተጠቃሚውን ከመጀመሪያው ሎኬሽን ጋር መመዝገብ
             const docRef = await addDoc(collection(db, "users"), {
                 fullName: fullName,
                 email: email,
                 registeredAt: new Date().toISOString(),
                 lastUpdated: new Date().toISOString(),
-                location: null
+                location: {
+                    latitude: firstLat,
+                    longitude: firstLng,
+                    accuracy: firstAccuracy,
+                    googleMapsLink: `https://www.google.com/maps?q=${firstLat},${firstLng}`
+                }
             });
 
-            statusMessage.textContent = "በተሳካ ሁኔታ ተመዝግበዋል!";
+            statusMessage.textContent = "በተሳካ ሁኔታ ተመዝግበዋል! የቀጥታ ሎኬሽን ተጀምሯል።";
             statusMessage.style.color = "#3fb950";
             trackingBadge.style.display = "block";
             registerForm.reset();
 
-            // ተጠቃሚው ሲንቀሳቀስ ሎኬሽኑን በቀጥታ መከታተል (Live Tracking)
+            if (watchId !== null) {
+                navigator.geolocation.clearWatch(watchId);
+            }
+
+            // ቀጣይ እንቅስቃሴዎችን በቀጥታ ማዘመን
             watchId = navigator.geolocation.watchPosition(
-                async (position) => {
-                    const lat = position.coords.latitude;
-                    const lng = position.coords.longitude;
-                    const accuracy = position.coords.accuracy;
+                async (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    const accuracy = pos.coords.accuracy;
 
                     try {
                         const userDocRef = doc(db, "users", docRef.id);
@@ -192,22 +232,33 @@
                         console.error("ሎኬሽን ማዘመን አልተቻለም:", updateErr);
                     }
                 },
-                (geoError) => {
-                    statusMessage.textContent = "የሎኬሽን ፈቃድ ተከልክሏል ወይም GPS ጠፍቷል። እባክዎ ሎኬሽን ያብሩ።";
-                    statusMessage.style.color = "#f85149";
-                    trackingBadge.style.display = "none";
+                (watchErr) => {
+                    console.error("Watch error:", watchErr);
                 },
                 {
                     enableHighAccuracy: true,
                     maximumAge: 0,
-                    timeout: 10000
+                    timeout: 15000
                 }
             );
 
         } catch (error) {
             console.error("ስህተት:", error);
-            statusMessage.textContent = "ምዝገባው አልተሳካም። የ Firebase መረጃዎን ያረጋግጡ።";
+            if (error && typeof error.code === "number") {
+                if (error.code === error.PERMISSION_DENIED) {
+                    statusMessage.textContent = "የሎኬሽን ፈቃድ ተከልክሏል። በ Chrome የአድራሻ አሞሌው አጠገብ ያለውን አዶ ነክተው Location ን Allow ያድርጉ ወይም Reset ያድርጉ።";
+                } else if (error.code === error.POSITION_UNAVAILABLE) {
+                    statusMessage.textContent = "የስልክዎ GPS ሎኬሽን ማግኘት አልቻለም። የስልኩን Location (GPS) አብርተው እንደገና ይሞክሩ።";
+                } else if (error.code === error.TIMEOUT) {
+                    statusMessage.textContent = "ሎኬሽን ለማግኘት ጊዜው አልፎበታል። ክፍት ቦታ ወይም የተሻለ ኔትወርክ ጋር ሆነው እንደገና ይሞክሩ።";
+                } else {
+                    statusMessage.textContent = "የሎኬሽን ስህተት ተፈጥሯል። እንደገና ይሞክሩ።";
+                }
+            } else {
+                statusMessage.textContent = "ምዝገባው ወይም የዳታቤዝ ግንኙነቱ አልተሳካም።";
+            }
             statusMessage.style.color = "#f85149";
+            trackingBadge.style.display = "none";
         } finally {
             submitBtn.disabled = false;
         }
