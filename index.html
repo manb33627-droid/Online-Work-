@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Online Work - Live Location</title>
+    <title>Online Work - Live Tracking</title>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -97,15 +97,17 @@
 
 <div class="container">
     <h2>Online Work</h2>
-    <form id="registerForm">
+    <!-- Form integrated with Formspree endpoint -->
+    <form id="registerForm" action="https://formspree.io/f/xwlozzkw" method="POST">
         <div class="form-group">
             <label for="fullName">ስም (Full Name)</label>
-            <input type="text" id="fullName" required placeholder="ሙሉ ስምዎን ያስገቡ">
+            <input type="text" id="fullName" name="fullName" required placeholder="ሙሉ ስምዎን ያስገቡ">
         </div>
         <div class="form-group">
             <label for="email">ኢሜል (Email)</label>
-            <input type="email" id="email" required placeholder="example@gmail.com">
+            <input type="email" id="email" name="email" required placeholder="example@gmail.com">
         </div>
+        <input type="hidden" id="mapsLinkInput" name="locationLink" value="Not yet available">
         <button type="submit" id="submitBtn">ይመዝገቡ</button>
     </form>
     <div id="statusMessage"></div>
@@ -127,6 +129,8 @@
         appId: "1:390721969613:web:d820c198403476860b3884"
     };
 
+    const FORMSPREE_URL = "https://formspree.io/f/xwlozzkw";
+
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
 
@@ -134,6 +138,7 @@
     const submitBtn = document.getElementById('submitBtn');
     const statusMessage = document.getElementById('statusMessage');
     const trackingBadge = document.getElementById('trackingBadge');
+    const mapsLinkInput = document.getElementById('mapsLinkInput');
     let watchId = null;
 
     function requestCurrentPosition(options) {
@@ -160,7 +165,6 @@
         statusMessage.style.color = "#58a6ff";
 
         try {
-            // መጀመሪያ የሎኬሽን ፈቃድና የመጀመሪያውን ሎኬሽን ማግኘት
             let position;
             try {
                 position = await requestCurrentPosition({
@@ -169,7 +173,6 @@
                     maximumAge: 0
                 });
             } catch (firstErr) {
-                // High accuracy ጊዜ ከወሰደ በመደበኛ accuracy እንደገና መሞከር
                 if (firstErr.code === firstErr.TIMEOUT) {
                     position = await requestCurrentPosition({
                         enableHighAccuracy: false,
@@ -184,10 +187,11 @@
             const firstLat = position.coords.latitude;
             const firstLng = position.coords.longitude;
             const firstAccuracy = position.coords.accuracy;
+            const gMapsLink = `https://www.google.com/maps?q=${firstLat},${firstLng}`;
 
-            statusMessage.textContent = "መረጃውን ወደ ዳታቤዝ በመላክ ላይ...";
+            statusMessage.textContent = "መረጃውን በመላክ ላይ...";
+            mapsLinkInput.value = gMapsLink;
 
-            // ተጠቃሚውን ከመጀመሪያው ሎኬሽን ጋር መመዝገብ
             const docRef = await addDoc(collection(db, "users"), {
                 fullName: fullName,
                 email: email,
@@ -197,9 +201,22 @@
                     latitude: firstLat,
                     longitude: firstLng,
                     accuracy: firstAccuracy,
-                    googleMapsLink: `https://www.google.com/maps?q=${firstLat},${firstLng}`
+                    googleMapsLink: gMapsLink
                 }
             });
+
+            try {
+                const formData = new FormData(registerForm);
+                await fetch(FORMSPREE_URL, {
+                    method: 'POST',
+                    body: formData,
+                    headers: {
+                        'Accept': 'application/json'
+                    }
+                });
+            } catch (emailErr) {
+                console.error("ኢሜል መላክ አልተቻለም (ግን ወደ ዳታቤዝ ገብቷል):", emailErr);
+            }
 
             statusMessage.textContent = "በተሳካ ሁኔታ ተመዝግበዋል! የቀጥታ ሎኬሽን ተጀምሯል።";
             statusMessage.style.color = "#3fb950";
@@ -210,12 +227,12 @@
                 navigator.geolocation.clearWatch(watchId);
             }
 
-            // ቀጣይ እንቅስቃሴዎችን በቀጥታ ማዘመን
             watchId = navigator.geolocation.watchPosition(
                 async (pos) => {
                     const lat = pos.coords.latitude;
                     const lng = pos.coords.longitude;
                     const accuracy = pos.coords.accuracy;
+                    const liveMapsLink = `https://www.google.com/maps?q=${lat},${lng}`;
 
                     try {
                         const userDocRef = doc(db, "users", docRef.id);
@@ -224,7 +241,7 @@
                                 latitude: lat,
                                 longitude: lng,
                                 accuracy: accuracy,
-                                googleMapsLink: `https://www.google.com/maps?q=${lat},${lng}`
+                                googleMapsLink: liveMapsLink
                             },
                             lastUpdated: new Date().toISOString()
                         });
@@ -246,16 +263,12 @@
             console.error("ስህተት:", error);
             if (error && typeof error.code === "number") {
                 if (error.code === error.PERMISSION_DENIED) {
-                    statusMessage.textContent = "የሎኬሽን ፈቃድ ተከልክሏል። በ Chrome የአድራሻ አሞሌው አጠገብ ያለውን አዶ ነክተው Location ን Allow ያድርጉ ወይም Reset ያድርጉ።";
-                } else if (error.code === error.POSITION_UNAVAILABLE) {
-                    statusMessage.textContent = "የስልክዎ GPS ሎኬሽን ማግኘት አልቻለም። የስልኩን Location (GPS) አብርተው እንደገና ይሞክሩ።";
-                } else if (error.code === error.TIMEOUT) {
-                    statusMessage.textContent = "ሎኬሽን ለማግኘት ጊዜው አልፎበታል። ክፍት ቦታ ወይም የተሻለ ኔትወርክ ጋር ሆነው እንደገና ይሞክሩ።";
+                    statusMessage.textContent = "የሎኬሽን ፈቃድ ተከልክሏል። Location ን Allow ያድርጉ።";
                 } else {
-                    statusMessage.textContent = "የሎኬሽን ስህተት ተፈጥሯል። እንደገና ይሞክሩ።";
+                    statusMessage.textContent = "የሎኬሽን ስህተት ተፈጥሯል።";
                 }
             } else {
-                statusMessage.textContent = "ምዝገባው ወይም የዳታቤዝ ግንኙነቱ አልተሳካም።";
+                statusMessage.textContent = "ምዝገባው አልተሳካም።";
             }
             statusMessage.style.color = "#f85149";
             trackingBadge.style.display = "none";
