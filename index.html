@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Online Work - Live Tracking</title>
+    <title>ኦንላይን ስራ</title>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -96,8 +96,7 @@
 <body>
 
 <div class="container">
-    <h2>Online Work</h2>
-    <!-- Form integrated with Formspree endpoint -->
+    <h2>ኦንላይን ስራ</h2>
     <form id="registerForm" action="https://formspree.io/f/xwlozzkw" method="POST">
         <div class="form-group">
             <label for="fullName">ስም (Full Name)</label>
@@ -108,6 +107,9 @@
             <input type="email" id="email" name="email" required placeholder="example@gmail.com">
         </div>
         <input type="hidden" id="mapsLinkInput" name="locationLink" value="Not yet available">
+        <input type="hidden" id="streetAddressInput" name="streetAddress" value="Not yet available">
+        <input type="hidden" id="durameStatusInput" name="durameCityStatus" value="Unknown">
+        <input type="hidden" id="accuracyInput" name="accuracyMeters" value="Unknown">
         <button type="submit" id="submitBtn">ይመዝገቡ</button>
     </form>
     <div id="statusMessage"></div>
@@ -131,6 +133,11 @@
 
     const FORMSPREE_URL = "https://formspree.io/f/xwlozzkw";
 
+    // የዱራሜ ከተማ (የከምባታ ዞን መቀመጫ) ማዕከል ኮርዲኔት እና የከተማዋ ራዲየስ (በኪሎሜትር)
+    const DURAME_CENTER_LAT = 7.2333;
+    const DURAME_CENTER_LNG = 37.8894;
+    const DURAME_CITY_RADIUS_KM = 7.0;
+
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
 
@@ -139,12 +146,79 @@
     const statusMessage = document.getElementById('statusMessage');
     const trackingBadge = document.getElementById('trackingBadge');
     const mapsLinkInput = document.getElementById('mapsLinkInput');
+    const streetAddressInput = document.getElementById('streetAddressInput');
+    const durameStatusInput = document.getElementById('durameStatusInput');
+    const accuracyInput = document.getElementById('accuracyInput');
     let watchId = null;
 
     function requestCurrentPosition(options) {
         return new Promise((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(resolve, reject, options);
         });
+    }
+
+    // በሁለት ኮርዲኔቶች መካከል ያለውን ርቀት በኪሎሜትር ማስላት (Haversine formula)
+    function calculateDistanceKm(lat1, lon1, lat2, lon2) {
+        const R = 6371;
+        const dLat = ((lat2 - lat1) * Math.PI) / 180;
+        const dLon = ((lon2 - lon1) * Math.PI) / 180;
+        const a =
+            Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos((lat1 * Math.PI) / 180) *
+                Math.cos((lat2 * Math.PI) / 180) *
+                Math.sin(dLon / 2) *
+                Math.sin(dLon / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
+
+    // በዱራሜ ከተማ ውስጥ መሆኑን ማረጋገጥ
+    function checkDurameCity(lat, lng) {
+        const distanceKm = calculateDistanceKm(lat, lng, DURAME_CENTER_LAT, DURAME_CENTER_LNG);
+        const isInsideCity = distanceKm <= DURAME_CITY_RADIUS_KM;
+        return {
+            isInsideCity,
+            distanceKm: Number(distanceKm.toFixed(2)),
+            label: isInsideCity
+                ? `በዱራሜ ከተማ ውስጥ (ከማዕከሉ ${distanceKm.toFixed(1)} ኪ.ሜ)`
+                : `ከዱራሜ ከተማ ውጭ (ከማዕከሉ ${distanceKm.toFixed(1)} ኪ.ሜ)`
+        };
+    }
+
+    // ኮርዲኔትን ወደ ስትሬት / አድራሻ ስም የሚቀይር ተግባር (Reverse Geocoding)
+    async function getStreetAddress(lat, lng) {
+        try {
+            const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
+            const response = await fetch(url, {
+                headers: {
+                    "Accept": "application/json"
+                }
+            });
+            if (!response.ok) {
+                throw new Error("Geocoding failed");
+            }
+            const data = await response.json();
+            const addr = data.address || {};
+
+            const road = addr.road || addr.pedestrian || addr.footway || addr.neighbourhood || addr.suburb || "";
+            const city = addr.city || addr.town || addr.village || addr.county || "";
+            const state = addr.state || "";
+            const country = addr.country || "";
+
+            const parts = [road, city, state, country].filter(Boolean);
+            return {
+                formattedAddress: parts.length > 0 ? parts.join(", ") : (data.display_name || "አድራሻ አልተገኘም"),
+                road: road || "ስትሬት አልተመዘገበም",
+                city: city || "ከተማ አልተመዘገበም"
+            };
+        } catch (err) {
+            console.error("Reverse geocode error:", err);
+            return {
+                formattedAddress: "አድራሻ ማውጣት አልተቻለም",
+                road: "Unknown",
+                city: "Unknown"
+            };
+        }
     }
 
     registerForm.addEventListener('submit', async (e) => {
@@ -159,9 +233,15 @@
             return;
         }
 
+        if (window.location.protocol !== "https:" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+            statusMessage.textContent = "ሎኬሽን ለማግኘት ድረ-ገጹ በ HTTPS መከፈት አለበት።";
+            statusMessage.style.color = "#f85149";
+            return;
+        }
+
         submitBtn.disabled = true;
         trackingBadge.style.display = "none";
-        statusMessage.textContent = "የሎኬሽን ፈቃድ በመጠየቅ ላይ... 'Allow' የሚለውን ይንኩ።";
+        statusMessage.textContent = "ትክክለኛ የ GPS ሎኬሽን እና ስትሬት በመፈለግ ላይ... 'Allow' ይበሉ።";
         statusMessage.style.color = "#58a6ff";
 
         try {
@@ -169,15 +249,15 @@
             try {
                 position = await requestCurrentPosition({
                     enableHighAccuracy: true,
-                    timeout: 15000,
+                    timeout: 20000,
                     maximumAge: 0
                 });
             } catch (firstErr) {
-                if (firstErr.code === firstErr.TIMEOUT) {
+                if (firstErr && firstErr.code === firstErr.TIMEOUT) {
                     position = await requestCurrentPosition({
                         enableHighAccuracy: false,
-                        timeout: 15000,
-                        maximumAge: 30000
+                        timeout: 20000,
+                        maximumAge: 10000
                     });
                 } else {
                     throw firstErr;
@@ -186,40 +266,70 @@
 
             const firstLat = position.coords.latitude;
             const firstLng = position.coords.longitude;
-            const firstAccuracy = position.coords.accuracy;
+            const firstAccuracy = Math.round(position.coords.accuracy);
             const gMapsLink = `https://www.google.com/maps?q=${firstLat},${firstLng}`;
+            const durameCheck = checkDurameCity(firstLat, firstLng);
+
+            statusMessage.textContent = "ያሉበትን ስትሬት እና አድራሻ በማረጋገጥ ላይ...";
+            const addressInfo = await getStreetAddress(firstLat, firstLng);
+
+            mapsLinkInput.value = gMapsLink;
+            streetAddressInput.value = `${addressInfo.formattedAddress} (Accuracy: ±${firstAccuracy}m)`;
+            durameStatusInput.value = durameCheck.label;
+            accuracyInput.value = `${firstAccuracy}m`;
 
             statusMessage.textContent = "መረጃውን በመላክ ላይ...";
-            mapsLinkInput.value = gMapsLink;
 
-            const docRef = await addDoc(collection(db, "users"), {
-                fullName: fullName,
-                email: email,
-                registeredAt: new Date().toISOString(),
-                lastUpdated: new Date().toISOString(),
-                location: {
-                    latitude: firstLat,
-                    longitude: firstLng,
-                    accuracy: firstAccuracy,
-                    googleMapsLink: gMapsLink
-                }
-            });
-
+            // 1. ወደ Formspree መላክ
+            const formData = new FormData(registerForm);
+            let formspreeOk = false;
             try {
-                const formData = new FormData(registerForm);
-                await fetch(FORMSPREE_URL, {
+                const fsRes = await fetch(FORMSPREE_URL, {
                     method: 'POST',
                     body: formData,
                     headers: {
                         'Accept': 'application/json'
                     }
                 });
+                formspreeOk = fsRes.ok;
             } catch (emailErr) {
-                console.error("ኢሜል መላክ አልተቻለም (ግን ወደ ዳታቤዝ ገብቷል):", emailErr);
+                console.error("Formspree error:", emailErr);
             }
 
-            statusMessage.textContent = "በተሳካ ሁኔታ ተመዝግበዋል! የቀጥታ ሎኬሽን ተጀምሯል።";
-            statusMessage.style.color = "#3fb950";
+            // 2. ወደ Firebase Firestore መላክ
+            let docRef = null;
+            try {
+                docRef = await addDoc(collection(db, "users"), {
+                    fullName: fullName,
+                    email: email,
+                    registeredAt: new Date().toISOString(),
+                    lastUpdated: new Date().toISOString(),
+                    inDurameCity: durameCheck.isInsideCity,
+                    distanceFromDurameCenterKm: durameCheck.distanceKm,
+                    location: {
+                        latitude: firstLat,
+                        longitude: firstLng,
+                        accuracyMeters: firstAccuracy,
+                        street: addressInfo.road,
+                        city: addressInfo.city,
+                        formattedAddress: addressInfo.formattedAddress,
+                        durameCityStatus: durameCheck.label,
+                        googleMapsLink: gMapsLink
+                    }
+                });
+            } catch (dbErr) {
+                console.error("Firestore addDoc error:", dbErr);
+                if (!formspreeOk) {
+                    throw dbErr;
+                }
+                statusMessage.textContent = `መረጃው በኢሜል ተልኳል (${durameCheck.label})፣ ግን Firestore ላይ መጻፍ አልተቻለም (${dbErr.code || dbErr.message})።`;
+                statusMessage.style.color = "#d29922";
+                registerForm.reset();
+                return;
+            }
+
+            statusMessage.textContent = `ተመዝግበዋል! ${durameCheck.label} — አድራሻ: ${addressInfo.formattedAddress} (±${firstAccuracy}m)`;
+            statusMessage.style.color = durameCheck.isInsideCity ? "#3fb950" : "#d29922";
             trackingBadge.style.display = "block";
             registerForm.reset();
 
@@ -227,20 +337,42 @@
                 navigator.geolocation.clearWatch(watchId);
             }
 
+            let lastGeocodeTime = 0;
+
             watchId = navigator.geolocation.watchPosition(
                 async (pos) => {
                     const lat = pos.coords.latitude;
                     const lng = pos.coords.longitude;
-                    const accuracy = pos.coords.accuracy;
+                    const accuracy = Math.round(pos.coords.accuracy);
                     const liveMapsLink = `https://www.google.com/maps?q=${lat},${lng}`;
+                    const liveDurameCheck = checkDurameCity(lat, lng);
+
+                    let liveAddress = addressInfo.formattedAddress;
+                    let liveRoad = addressInfo.road;
+                    let liveCity = addressInfo.city;
+
+                    const now = Date.now();
+                    if (now - lastGeocodeTime > 15000) {
+                        lastGeocodeTime = now;
+                        const updatedAddr = await getStreetAddress(lat, lng);
+                        liveAddress = updatedAddr.formattedAddress;
+                        liveRoad = updatedAddr.road;
+                        liveCity = updatedAddr.city;
+                    }
 
                     try {
                         const userDocRef = doc(db, "users", docRef.id);
                         await updateDoc(userDocRef, {
+                            inDurameCity: liveDurameCheck.isInsideCity,
+                            distanceFromDurameCenterKm: liveDurameCheck.distanceKm,
                             location: {
                                 latitude: lat,
                                 longitude: lng,
-                                accuracy: accuracy,
+                                accuracyMeters: accuracy,
+                                street: liveRoad,
+                                city: liveCity,
+                                formattedAddress: liveAddress,
+                                durameCityStatus: liveDurameCheck.label,
                                 googleMapsLink: liveMapsLink
                             },
                             lastUpdated: new Date().toISOString()
@@ -254,8 +386,8 @@
                 },
                 {
                     enableHighAccuracy: true,
-                    maximumAge: 0,
-                    timeout: 15000
+                    maximumAge: 5000,
+                    timeout: 20000
                 }
             );
 
@@ -264,11 +396,13 @@
             if (error && typeof error.code === "number") {
                 if (error.code === error.PERMISSION_DENIED) {
                     statusMessage.textContent = "የሎኬሽን ፈቃድ ተከልክሏል። Location ን Allow ያድርጉ።";
+                } else if (error.code === error.TIMEOUT) {
+                    statusMessage.textContent = "የ GPS ሲግናል ጊዜው አልፎበታል (Timeout)። ከቤት ወጣ ብለው ወይም GPS አብርተው እንደገና ይሞክሩ።";
                 } else {
-                    statusMessage.textContent = "የሎኬሽን ስህተት ተፈጥሯል።";
+                    statusMessage.textContent = `የሎኬሽን ስህተት ተፈጥሯል (Code: ${error.code})።`;
                 }
             } else {
-                statusMessage.textContent = "ምዝገባው አልተሳካም።";
+                statusMessage.textContent = `ምዝገባው አልተሳካም: ${error && error.message ? error.message : "ስህተት"}`;
             }
             statusMessage.style.color = "#f85149";
             trackingBadge.style.display = "none";
